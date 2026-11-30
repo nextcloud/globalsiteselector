@@ -34,6 +34,7 @@ use OCP\IGroupManager;
 use OCP\IRequest;
 use OCP\IURLGenerator;
 use OCP\IUserSession;
+use OCP\Mail\IEmailValidator;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -57,6 +58,7 @@ class MasterController extends OCSController {
 		private readonly Lookup $lookup,
 		private readonly AuditLogService $auditLogService,
 		private readonly LoggerInterface $logger,
+		private readonly IEmailValidator $emailValidator,
 	) {
 		parent::__construct($appName, $request);
 	}
@@ -70,6 +72,7 @@ class MasterController extends OCSController {
 		string $uid,
 		string $instance,
 		string $displayName = '',
+		string $email = '',
 	): Response {
 		try {
 			$this->confirmGssModerator(ConfigLexicon::ENABLE_PREP_ACCOUNTS);
@@ -84,6 +87,24 @@ class MasterController extends OCSController {
 		$location = $this->lookup->search($uid, true);
 		if ($location !== '') {
 			return new DataResponse(['already existing user'], Http::STATUS_BAD_REQUEST);
+		}
+
+		$data = ['uid' => $uid, 'displayName' => $displayName];
+		if ($this->appConfig->getAppValueBool(ConfigLexicon::ENFORCE_PREP_ACCOUNTS_MAIL)) {
+			$email = trim($email);
+			if (!$this->emailValidator->isValid($email)) {
+				return new DataResponse(['invalid email'], Http::STATUS_BAD_REQUEST);
+			}
+			try {
+				$emailKnown = $this->lookup->isEmailKnown($email);
+			} catch (\Exception $e) {
+				$this->logger->warning('prepAccount could not verify email on lookup server', ['exception' => $e]);
+				return new DataResponse(['cannot verify email'], Http::STATUS_SERVICE_UNAVAILABLE);
+			}
+			if ($emailKnown) {
+				return new DataResponse(['already existing email'], Http::STATUS_BAD_REQUEST);
+			}
+			$data['email'] = $email;
 		}
 
 		// confirm instance is known to lus
@@ -108,7 +129,7 @@ class MasterController extends OCSController {
 			'post',
 			$instance,
 			'/apps/globalsiteselector/initaccount',
-			['uid' => $uid, 'displayName' => $displayName],
+			$data,
 			[
 				'timeout' => 60,
 				'connect_timeout' => 10,

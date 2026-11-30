@@ -39,7 +39,9 @@ class Lookup {
 		$location = '';
 
 		try {
-			$body = $this->queryLookupServer($uid, $matchUid);
+			$search = $uid;
+			$this->sanitizeUid($search);
+			$body = $this->queryLookupServer($search, $matchUid ? ['userid'] : []);
 			if (($body['federationId'] ?? '') !== '') {
 				$uid = $body['userid']['value'] ?? $uid;
 				$location = $this->getUserLocation($body['federationId'], $uid);
@@ -58,23 +60,35 @@ class Lookup {
 	}
 
 	/**
+	 * @throws LookupServerConfigurationException if no lookup server is configured
+	 * @throws \Exception if the lookup server request fails or returns an invalid response
+	 */
+	public function isEmailKnown(string $email): bool {
+		$body = $this->queryLookupServer($email, ['email']);
+		if (!is_array($body)) {
+			throw new \UnexpectedValueException('invalid response from lookup server');
+		}
+
+		return ($body['federationId'] ?? '') !== '';
+	}
+
+	/**
 	 * query lookup server and return result
 	 *
 	 * @throws LookupServerConfigurationException
 	 * @throws \Exception
 	 */
-	protected function queryLookupServer(string $uid, bool $matchUid = false): mixed {
-		$this->sanitizeUid($uid);
-		$this->logger->debug('queryLookupServer: asking lookup server for: ' . $uid . ' (matchUid: ' . json_encode($matchUid) . ')');
+	protected function queryLookupServer(string $search, array $matchKeys = []): mixed {
+		$this->logger->debug('queryLookupServer: asking lookup server for: ' . $search . ' (matchKeys: ' . json_encode($matchKeys) . ')');
 		$client = $this->clientService->newClient();
 		$response = $client->get(
 			$this->gss->getLookupServerUrl() . '/users',
 			$this->configureClient(
 				[
 					'query' => [
-						'search' => urlencode($uid),
+						'search' => urlencode($search),
 						'exact' => '1',
-						'keys' => ($matchUid) ? ['userid'] : []
+						'keys' => $matchKeys
 					]
 				]
 			)
