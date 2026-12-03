@@ -172,6 +172,16 @@ class SlaveController extends OCSController {
 		}
 
 		$attributes['userData']['displayName'] = $decoded['displayName'] ?? '';
+
+		$email = $decoded['email'] ?? '';
+		if (is_string($email) && $email !== '') {
+			if ($this->userManager->getByEmail($email) !== []) {
+				$this->logFailedProvisioning($uid, 'email_exists');
+				return new DataResponse(['already existing email'], Http::STATUS_BAD_REQUEST);
+			}
+			$attributes['userData']['email'] = $email;
+		}
+
 		$this->userBackend->createUserIfNotExists($uid, false);
 		$this->userBackend->updateAttributes($uid, $attributes);
 		$this->slaveService->updateUserById($uid);
