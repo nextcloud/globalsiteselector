@@ -10,7 +10,9 @@ declare(strict_types=1);
 namespace OCA\GlobalSiteSelector\Tests\Unit\Controller;
 
 use OCA\GlobalSiteSelector\AuditLog\Operation;
+use OCA\GlobalSiteSelector\ConfigLexicon;
 use OCA\GlobalSiteSelector\Controller\MasterController;
+use OCA\GlobalSiteSelector\Exceptions\LookupServerConfigurationException;
 use OCA\GlobalSiteSelector\GlobalSiteSelector;
 use OCA\GlobalSiteSelector\Lookup;
 use OCA\GlobalSiteSelector\Service\AuditLogService;
@@ -24,6 +26,8 @@ use OCP\IRequest;
 use OCP\IURLGenerator;
 use OCP\IUser;
 use OCP\IUserSession;
+use OCP\Mail\IEmailValidator;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use Psr\Log\LoggerInterface;
 use Test\TestCase;
@@ -37,6 +41,7 @@ class MasterControllerTest extends TestCase {
 	private IAppConfig&MockObject $appConfig;
 	private Lookup&MockObject $lookup;
 	private AuditLogService&MockObject $auditLogService;
+	private IEmailValidator&MockObject $emailValidator;
 	private MasterController $controller;
 
 	public function setUp(): void {
@@ -50,6 +55,7 @@ class MasterControllerTest extends TestCase {
 		$this->appConfig = $this->createMock(IAppConfig::class);
 		$this->lookup = $this->createMock(Lookup::class);
 		$this->auditLogService = $this->createMock(AuditLogService::class);
+		$this->emailValidator = $this->createMock(IEmailValidator::class);
 
 		$this->controller = new MasterController(
 			'globalsiteselector',
@@ -64,14 +70,21 @@ class MasterControllerTest extends TestCase {
 			$this->lookup,
 			$this->auditLogService,
 			$this->createMock(LoggerInterface::class),
+			$this->emailValidator,
 		);
 	}
 
-	private function prepareModerator(bool $isModerator): void {
+	private function prepareModerator(bool $isModerator, bool $enforceMail = false): void {
 		$moderator = $this->createMock(IUser::class);
 		$moderator->method('getUID')->willReturn('moderator');
 		$this->gss->method('isMaster')->willReturn(true);
-		$this->appConfig->method('getAppValueBool')->willReturn(true);
+		$this->appConfig->method('getAppValueBool')->willReturnCallback(
+			fn (string $key): bool => match ($key) {
+				ConfigLexicon::ENABLE_PREP_ACCOUNTS => true,
+				ConfigLexicon::ENFORCE_PREP_ACCOUNTS_MAIL => $enforceMail,
+				default => false,
+			}
+		);
 		$this->userSession->method('getUser')->willReturn($moderator);
 		$this->config->method('getSystemValueString')->with('gss.moderators', '')->willReturn('moderators');
 		$this->groupManager->method('isInGroup')->with('moderator', 'moderators')->willReturn($isModerator);
@@ -154,5 +167,63 @@ class MasterControllerTest extends TestCase {
 		$response = $this->controller->prepAccount('alice', 'unknown.example');
 
 		$this->assertSame(Http::STATUS_BAD_REQUEST, $response->getStatus());
+	}
+
+	private function expectRemotePayload(array $payload): void {
+		$response = $this->createMock(IResponse::class);
+		$response->method('getStatusCode')->willReturn(Http::STATUS_OK);
+		$this->globalScaleService->expects($this->once())->method('sendToLocation')
+			->with('post', 'node1.example', '/apps/globalsiteselector/initaccount', $payload, $this->anything())
+			->willReturn($response);
+	}
+
+	public function testPrepAccountWithoutEnforcedMailSendsNoEmail(): void {
+		$this->prepareModerator(true);
+		$this->emailValidator->expects($this->never())->method('isValid');
+		$this->lookup->expects($this->never())->method('isEmailKnown');
+		$this->expectRemotePayload(['uid' => 'alice', 'displayName' => 'Alice']);
+
+		$response = $this->controller->prepAccount('alice', 'node1.example', 'Alice', 'alice@example.com');
+
+		$this->assertSame(Http::STATUS_OK, $response->getStatus());
+	}
+
+	public function testPrepAccountWithEnforcedMailSendsEmail(): void {
+		$this->prepareModerator(true, true);
+		$this->emailValidator->method('isValid')->with('alice@example.com')->willReturn(true);
+		$this->lookup->expects($this->once())->method('isEmailKnown')->with('alice@example.com')->willReturn(false);
+		$this->expectRemotePayload(['uid' => 'alice', 'displayName' => 'Alice', 'email' => 'alice@example.com']);
+
+		$response = $this->controller->prepAccount('alice', 'node1.example', 'Alice', ' alice@example.com ');
+
+		$this->assertSame(Http::STATUS_OK, $response->getStatus());
+	}
+
+	public static function dataPrepAccountWithRejectedEmail(): array {
+		return [
+			'missing email' => ['', false, false, Http::STATUS_BAD_REQUEST, ['invalid email']],
+			'invalid email' => ['alice', false, false, Http::STATUS_BAD_REQUEST, ['invalid email']],
+			'known email' => ['alice@example.com', true, true, Http::STATUS_BAD_REQUEST, ['already existing email']],
+			'lookup server error' => ['alice@example.com', true, new \RuntimeException('lookup server error'), Http::STATUS_SERVICE_UNAVAILABLE, ['cannot verify email']],
+			'no lookup server' => ['alice@example.com', true, new LookupServerConfigurationException(), Http::STATUS_SERVICE_UNAVAILABLE, ['cannot verify email']],
+		];
+	}
+
+	#[DataProvider('dataPrepAccountWithRejectedEmail')]
+	public function testPrepAccountWithRejectedEmail(string $email, bool $isValid, bool|\Exception $isKnown, int $status, array $data): void {
+		$this->prepareModerator(true, true);
+		$this->emailValidator->method('isValid')->with($email)->willReturn($isValid);
+		if ($isKnown instanceof \Exception) {
+			$this->lookup->method('isEmailKnown')->willThrowException($isKnown);
+		} else {
+			$this->lookup->method('isEmailKnown')->willReturn($isKnown);
+		}
+		$this->globalScaleService->expects($this->never())->method('sendToLocation');
+		$this->auditLogService->expects($this->never())->method('log');
+
+		$response = $this->controller->prepAccount('alice', 'node1.example', 'Alice', $email);
+
+		$this->assertSame($status, $response->getStatus());
+		$this->assertSame($data, $response->getData());
 	}
 }

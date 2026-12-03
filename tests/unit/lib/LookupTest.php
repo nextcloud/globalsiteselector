@@ -7,11 +7,14 @@
 
 namespace OCA\GlobalSiteSelector\Tests\Unit;
 
+use OCA\GlobalSiteSelector\Exceptions\LookupServerConfigurationException;
 use OCA\GlobalSiteSelector\GlobalSiteSelector;
 use OCA\GlobalSiteSelector\Lookup;
 use OCP\Federation\ICloudId;
 use OCP\Federation\ICloudIdManager;
+use OCP\Http\Client\IClient;
 use OCP\Http\Client\IClientService;
+use OCP\Http\Client\IResponse;
 use OCP\IConfig;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
@@ -53,8 +56,11 @@ class LookupTest extends TestCase {
 
 	#[DataProvider('dataTestSearch')]
 	public function testSearch(string $lookupServerUrl, array $lookupServerResult, string $userLocation, string $expected): void {
-		$this->config->expects($this->any())->method('getSystemValueString')
-			->with('lookup_server', '')->willReturn($lookupServerUrl);
+		$this->config->method('getSystemValueString')
+			->willReturnMap([
+				['lookup_server', '', $lookupServerUrl],
+				['gss.username_format', '', ''],
+			]);
 
 		$lookup = $this->getInstance(['queryLookupServer', 'getUserLocation']);
 		$lookup->expects($this->any())->method('queryLookupServer')
@@ -77,6 +83,68 @@ class LookupTest extends TestCase {
 			['https://lookup.nextcloud.com', ['federationId' => 'user@https://nextcloud.com'], 'https://nextcloud.com', 'https://nextcloud.com'],
 			['https://lookup.nextcloud.com', [], 'location', ''],
 		];
+	}
+
+	private function mockLookupServerSearch(string $expectedSearch, array $expectedKeys, array|string|\Exception $result): void {
+		$this->config->method('getSystemValueString')
+			->with('gss.username_format', '')->willReturn('sanitize');
+		$this->gss->method('getLookupServerUrl')->willReturn('https://lookup.example');
+
+		$client = $this->createMock(IClient::class);
+		$get = $client->expects($this->once())->method('get')
+			->with('https://lookup.example/users', $this->callback(
+				fn (array $options): bool => $options['query']['search'] === urlencode($expectedSearch)
+					&& $options['query']['keys'] === $expectedKeys
+			));
+		if ($result instanceof \Exception) {
+			$get->willThrowException($result);
+		} else {
+			$response = $this->createMock(IResponse::class);
+			$response->method('getBody')->willReturn(is_string($result) ? $result : json_encode($result));
+			$get->willReturn($response);
+		}
+		$this->httpClientService->method('newClient')->willReturn($client);
+	}
+
+	public function testSearchSanitizesUid(): void {
+		$this->mockLookupServerSearch('jose_doe', ['userid'], []);
+
+		$userId = 'josé doe';
+		$this->assertSame('', $this->getInstance()->search($userId, true));
+	}
+
+	public function testIsEmailKnownDoesNotSanitizeEmail(): void {
+		$this->mockLookupServerSearch('alice+gs@example.com', ['email'], ['federationId' => 'alice@node1.example']);
+
+		$this->assertTrue($this->getInstance()->isEmailKnown('alice+gs@example.com'));
+	}
+
+	public function testIsEmailKnownWithUnknownEmail(): void {
+		$this->mockLookupServerSearch('alice@example.com', ['email'], []);
+
+		$this->assertFalse($this->getInstance()->isEmailKnown('alice@example.com'));
+	}
+
+	public function testIsEmailKnownWithoutLookupServer(): void {
+		$this->gss->method('getLookupServerUrl')->willThrowException(new LookupServerConfigurationException());
+
+		$this->expectException(LookupServerConfigurationException::class);
+		$this->getInstance()->isEmailKnown('alice@example.com');
+	}
+
+	public function testIsEmailKnownWithLookupServerError(): void {
+		$this->mockLookupServerSearch('alice@example.com', ['email'], new \RuntimeException('lookup server error'));
+
+		$this->expectException(\RuntimeException::class);
+		$this->expectExceptionMessage('lookup server error');
+		$this->getInstance()->isEmailKnown('alice@example.com');
+	}
+
+	public function testIsEmailKnownWithInvalidResponse(): void {
+		$this->mockLookupServerSearch('alice@example.com', ['email'], 'not json');
+
+		$this->expectException(\UnexpectedValueException::class);
+		$this->getInstance()->isEmailKnown('alice@example.com');
 	}
 
 	// method is not private anymore

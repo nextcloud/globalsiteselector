@@ -187,6 +187,53 @@ class SlaveControllerTest extends TestCase {
 		$this->assertSame(Http::STATUS_BAD_REQUEST, $response->getStatus());
 	}
 
+	public static function dataInitAccountEmail(): array {
+		return [
+			'with email' => [['email' => 'alice@example.com'], ['displayName' => 'Alice', 'email' => 'alice@example.com']],
+			'without email' => [[], ['displayName' => 'Alice']],
+			'empty email' => [['email' => ''], ['displayName' => 'Alice']],
+			'email not a string' => [['email' => ['alice@example.com']], ['displayName' => 'Alice']],
+		];
+	}
+
+	#[DataProvider('dataInitAccountEmail')]
+	public function testInitAccountSetsEmail(array $payload, array $expectedUserData): void {
+		$jwtKey = 'jwtkeybutlongenoughforsecurityasthisisnowimportant';
+		$this->gss->method('isSlave')->willReturn(true);
+		$this->gss->method('getValidJwtKey')->willReturn($jwtKey);
+		$this->userManager->method('userExists')->willReturn(false);
+		$this->userManager->expects(isset($expectedUserData['email']) ? $this->once() : $this->never())
+			->method('getByEmail')->willReturn([]);
+		$this->userBackend->expects($this->once())->method('createUserIfNotExists')->with('alice', false);
+		$this->userBackend->expects($this->once())->method('updateAttributes')
+			->with('alice', ['userData' => $expectedUserData]);
+		$this->slaveService->expects($this->once())->method('updateUserById')->with('alice');
+
+		$jwt = JWT::encode(['uid' => 'alice', 'displayName' => 'Alice'] + $payload + ['exp' => time() + 300], $jwtKey, Application::JWT_ALGORITHM);
+		$response = $this->getInstance()->initAccount($jwt);
+		$this->assertSame(Http::STATUS_OK, $response->getStatus());
+	}
+
+	public function testInitAccountWithExistingEmailWritesAuditLog(): void {
+		$jwtKey = 'jwtkeybutlongenoughforsecurityasthisisnowimportant';
+		$this->gss->method('isSlave')->willReturn(true);
+		$this->gss->method('getValidJwtKey')->willReturn($jwtKey);
+		$this->userManager->method('userExists')->willReturn(false);
+		$this->userManager->expects($this->once())->method('getByEmail')->with('alice@example.com')
+			->willReturn([$this->createMock(IUser::class)]);
+		$this->userBackend->expects($this->never())->method('createUserIfNotExists');
+		$this->userBackend->expects($this->never())->method('updateAttributes');
+		$this->expectAuditLog(Operation::AccountProvisioningFailed, 'Global scale account provisioning for "%s" rejected: %s', [
+			'userId' => 'alice',
+			'reason' => 'email_exists',
+		]);
+
+		$jwt = JWT::encode(['uid' => 'alice', 'email' => 'alice@example.com', 'exp' => time() + 300], $jwtKey, Application::JWT_ALGORITHM);
+		$response = $this->getInstance()->initAccount($jwt);
+		$this->assertSame(Http::STATUS_BAD_REQUEST, $response->getStatus());
+		$this->assertSame(['already existing email'], $response->getData());
+	}
+
 	public static function dataSharedFileRequestWithInvalidJwt(): array {
 		$jwtKey = 'jwtkeybutlongenoughforsecurityasthisisnowimportant';
 		$header = JWT::urlsafeB64Encode(json_encode(['alg' => ['HS256']]));
