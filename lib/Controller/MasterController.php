@@ -128,7 +128,7 @@ class MasterController extends OCSController {
 		$response = $this->globalScaleService->sendToLocation(
 			'post',
 			$instance,
-			'/apps/globalsiteselector/initaccount',
+			'/index.php/apps/globalsiteselector/initaccount',
 			$data,
 			[
 				'timeout' => 60,
