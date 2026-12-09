@@ -5,6 +5,12 @@
 # Changelog
 All notable changes to this project will be documented in this file.
 
+## 2.8.1
+
+- feat: optionally require a unique email on prepaccount
+- fix: caching conflict when using OIDC
+- fix: all secondary endpoint through index.php on initaccount
+
 ## 2.8.0
 
 - feat: IGlobalScaleService
