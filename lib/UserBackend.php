@@ -27,7 +27,6 @@ use OCP\User\Backend\ICheckPasswordBackend;
 use OCP\User\Backend\IGetDisplayNameBackend;
 use OCP\User\Backend\ILimitAwareCountUsersBackend;
 use OCP\User\Backend\ISetDisplayNameBackend;
-use OCP\User\Events\UserChangedEvent;
 use OCP\User\Events\UserFirstTimeLoggedInEvent;
 use OCP\UserInterface;
 use Override;
@@ -119,19 +118,9 @@ class UserBackend extends ABackend implements IUserBackend, UserInterface, IChec
 			&& $currentEmail !== $newEmail) {
 			$user->setEMailAddress($newEmail);
 		}
-		$currentDisplayName = $this->getDisplayName($uid);
-		if ($user !== null && $newDisplayName !== null && $currentDisplayName !== $newDisplayName) {
-			$this->setDisplayName($uid, $newDisplayName);
-			$user->setDisplayName($newDisplayName);
-			$this->eventDispatcher->dispatchTyped(new UserChangedEvent($user, 'displayname', $newDisplayName, $currentDisplayName));
-			\OC_Hook::emit(
-				'OC_User', 'changeUser',
-				[
-					'user' => $user,
-					'feature' => 'displayName',
-					'value' => $newDisplayName
-				]
-			);
+
+		if ($user !== null && is_string($newDisplayName)) {
+			$user->setDisplayName(mb_substr(trim($newDisplayName), 0, 64));
 		}
 
 		if ($newQuota !== null) {
