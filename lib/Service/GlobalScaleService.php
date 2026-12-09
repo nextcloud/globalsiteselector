@@ -34,6 +34,7 @@ use OCP\Security\ISecureRandom;
 use OCP\Server;
 use OCP\UserInterface;
 use Psr\Log\LoggerInterface;
+use Throwable;
 use UnhandledMatchError;
 
 trait TGlobalScaleService {
@@ -201,35 +202,34 @@ trait TGlobalScaleService {
 	 * @return array{backend: 'saml'|'oidc', formatted: array, raw: array}|null
 	 */
 	public function getSsoUserData(string $uid, null|IApacheBackend|UserInterface $backend): ?array {
-		$cached = $this->userConfig->getValueArray($uid, Application::APP_ID, ConfigLexicon::SSO_USER_DATA, [], lazy: true);
-		if ($cached !== []) {
-			return $cached;
-		}
+		$type = match (true) {
+			class_exists('\OCA\User_SAML\UserBackend') && $backend instanceof \OCA\User_SAML\UserBackend => 'saml',
+			class_exists('\OCA\UserOIDC\Controller\LoginController')
+				&& class_exists('\OCA\UserOIDC\User\Backend')
+				&& $backend instanceof \OCA\UserOIDC\User\Backend
+				&& method_exists($backend, 'getUserData') => 'oidc',
+			default => null,
+		};
 
-		if ($backend === null) {
+		if ($type === null) {
 			return null;
 		}
+
+		$cached = $this->userConfig->getValueArray($uid, Application::APP_ID, ConfigLexicon::SSO_USER_DATA, [], lazy: true);
 
 		$data = null;
 		try {
-			if (class_exists('\OCA\User_SAML\UserBackend')
-				&& $backend instanceof \OCA\User_SAML\UserBackend) {
-				$userData = $backend->getUserData();
-				$data = ['backend' => 'saml', 'formatted' => $userData['formatted'], 'raw' => $userData['raw']];
-			} elseif (class_exists('\OCA\UserOIDC\Controller\LoginController')
-				&& class_exists('\OCA\UserOIDC\User\Backend')
-				&& $backend instanceof \OCA\UserOIDC\User\Backend
-				&& method_exists($backend, 'getUserData')
-			) {
-				$userData = $backend->getUserData();
-				$data = ['backend' => 'oidc', 'formatted' => $userData['formatted'], 'raw' => $userData['raw']];
-			}
-		} catch (Exception $e) {
+			$userData = $backend->getUserData();
+			$data = ['backend' => $type, 'formatted' => $userData['formatted'], 'raw' => $userData['raw']];
+		} catch (Throwable $e) {
 			$this->logger->debug('getSsoUserData: could not read SAML/OIDC session data for ' . $uid, ['exception' => $e]);
-			return null;
 		}
 
-		if ($data !== null) {
+		if ($data === null) {
+			return (($cached['backend'] ?? null) === $type) ? $cached : null;
+		}
+
+		if (($cached['backend'] ?? null) !== $type || ($cached['formatted'] ?? null) != $data['formatted']) {
 			$this->userConfig->setValueArray($uid, Application::APP_ID, ConfigLexicon::SSO_USER_DATA, $data, lazy: true);
 		}
 
