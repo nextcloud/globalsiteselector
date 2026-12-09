@@ -173,7 +173,7 @@ class MasterControllerTest extends TestCase {
 		$response = $this->createMock(IResponse::class);
 		$response->method('getStatusCode')->willReturn(Http::STATUS_OK);
 		$this->globalScaleService->expects($this->once())->method('sendToLocation')
-			->with('post', 'node1.example', '/apps/globalsiteselector/initaccount', $payload, $this->anything())
+			->with('post', 'node1.example', '/index.php/apps/globalsiteselector/initaccount', $payload, $this->anything())
 			->willReturn($response);
 	}
 
